@@ -4,23 +4,32 @@ import { db } from "@/lib/prisma";
 import { auth } from "@clerk/nextjs/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+// Validate API key
+if (!process.env.GOOGLE_API_KEY) {
+  throw new Error("GOOGLE_API_KEY is not configured in environment variables");
+}
+
+// Initialize the API with proper configuration
+const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
+const model = genAI.getGenerativeModel({
+  model: "gemini-2.5-flash",
+});
 
 export async function generateCoverLetter(data) {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
+  try {
+    const { userId } = await auth();
+    if (!userId) throw new Error("Unauthorized");
 
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-  });
+    const user = await db.user.findUnique({
+      where: { clerkUserId: userId },
+    });
 
-  if (!user) throw new Error("User not found");
+    if (!user) throw new Error("User not found");
 
-  const prompt = `
-    Write a professional cover letter for a ${data.jobTitle} position at ${
-    data.companyName
-  }.
+    const prompt = `
+    Generate a professional cover letter for a ${data.jobTitle} position at ${
+      data.companyName
+    }.
     
     About the candidate:
     - Industry: ${user.industry}
@@ -43,9 +52,19 @@ export async function generateCoverLetter(data) {
     Format the letter in markdown.
   `;
 
-  try {
-    const result = await model.generateContent(prompt);
-    const content = result.response.text().trim();
+    // Modified content generation
+    const chat = model.startChat();
+    const result = await chat.sendMessage(prompt);
+
+    if (!result || !result.response) {
+      throw new Error("No response received from AI model");
+    }
+
+    const content = result.response.text();
+
+    if (!content) {
+      throw new Error("Generated content is empty");
+    }
 
     const coverLetter = await db.coverLetter.create({
       data: {
@@ -60,8 +79,18 @@ export async function generateCoverLetter(data) {
 
     return coverLetter;
   } catch (error) {
-    console.error("Error generating cover letter:", error.message);
-    throw new Error("Failed to generate cover letter");
+    console.error("Error generating cover letter:", {
+      message: error.message,
+      stack: error.stack,
+    });
+
+    // More specific error message
+    if (error.message.includes("404")) {
+      throw new Error(
+        "API configuration error: Model not available. Please check API version and model name."
+      );
+    }
+    throw new Error(`Failed to generate cover letter: ${error.message}`);
   }
 }
 
